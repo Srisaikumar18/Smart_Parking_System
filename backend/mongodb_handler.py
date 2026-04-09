@@ -865,3 +865,43 @@ def mark_payment_as_paid(token_id: str) -> bool:
     
     return result.modified_count > 0
 
+
+def update_payment_with_razorpay(token_id: str, razorpay_order_id: str, razorpay_payment_id: str, razorpay_signature: str) -> bool:
+    """Update parking record with Razorpay payment details"""
+    db = get_db()
+    
+    result = db.parking_records.update_one(
+        {"token_id": token_id},
+        {
+            "$set": {
+                "payment_status": "PAID",
+                "payment_method": "RAZORPAY",
+                "razorpay_order_id": razorpay_order_id,
+                "razorpay_payment_id": razorpay_payment_id,
+                "razorpay_signature": razorpay_signature,
+                "payment_time": datetime.now()
+            }
+        }
+    )
+    
+    return result.modified_count > 0
+
+
+def create_razorpay_order_record(token_id: str, razorpay_order_id: str, amount: float) -> bool:
+    """Store Razorpay order details in parking record"""
+    db = get_db()
+    
+    result = db.parking_records.update_one(
+        {"token_id": token_id},
+        {
+            "$set": {
+                "razorpay_order_id": razorpay_order_id,
+                "razorpay_order_amount": amount,
+                "razorpay_order_created_at": datetime.now(),
+                "payment_status": "PENDING"
+            }
+        }
+    )
+    
+    return result.modified_count > 0
+

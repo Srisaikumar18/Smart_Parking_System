@@ -267,12 +267,8 @@
       </div>
       
       <div class="qr-container">
-        {% if qr_image %}
-          <img src="{{ url_for('static', filename='qr/' + qr_image) }}" alt="Payment QR Code" class="qr-code">
-        {% else %}
-          <img src="{{ url_for('generate_qr', upi_id=upi_id, amount=bill_amount, note='Parking fee for ' + plate_number) }}" 
-               alt="Payment QR Code" class="qr-code">
-        {% endif %}
+        <img src="{{ url_for('static', filename='uploads/' + qr_filename) }}" 
+             alt="Payment QR Code" class="qr-code">
         <!-- Hidden input to pass token_id to JavaScript -->
         <input type="hidden" id="token_id" value="{{ token_id }}">
       </div>
@@ -284,38 +280,282 @@
       </div>
       
       <div style="margin-top: 20px;">
-        <button class="btn" onclick="simulatePayment()">
-          <i class="fas fa-check-circle"></i> Simulate Payment Success
+        <button class="btn" id="razorpay-btn" onclick="initiateRazorpayPayment()">
+          <i class="fas fa-credit-card"></i> Pay with Razorpay
+        </button>
+        <button class="btn" onclick="simulatePayment()" style="background: var(--gray-600);">
+          <i class="fas fa-check-circle"></i> Manual Verification (Testing)
         </button>
         <button class="btn btn-secondary" onclick="window.print()">
-          <i class="fas fa-print"></i> Print Receipt
+          <i class="fas fa-print"></i> Print Bill
         </button>
+      </div>
+      
+      <div style="margin-top: 20px; padding: 15px; background: var(--primary-light); border: 1px solid var(--primary); border-radius: 8px; text-align: left;">
+        <h4 style="color: var(--primary); margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+          <i class="fas fa-info-circle"></i> Payment Options
+        </h4>
+        <p style="font-size: 0.9rem; color: var(--gray-600); margin: 8px 0;">
+          <strong>Option 1 (Recommended):</strong> Click "Pay with Razorpay" to pay securely using UPI, Cards, Net Banking, or Wallets.
+        </p>
+        <p style="font-size: 0.9rem; color: var(--gray-600); margin: 8px 0;">
+          <strong>Option 2 (Fallback):</strong> Scan the QR code above with any UPI app and click "Manual Verification" after payment.
+        </p>
       </div>
     </div>
   </div>
 
+  <!-- Razorpay Checkout Script -->
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  
   <script>
-    function simulatePayment() {
-      // In a real implementation, this would be handled by a payment gateway
-      // For demo purposes, we'll simulate a successful payment and redirect to receipt
+    const tokenId = document.getElementById('token_id').value;
+    const razorpayKeyId = '{{ razorpay_key_id }}';
+    const billAmount = {{ bill_amount }};
+    const plateNumber = '{{ plate_number }}';
+    let paymentCheckInterval = null;
+    let paymentVerified = false;
+    
+    // Razorpay Payment Integration
+    function initiateRazorpayPayment() {
+      const razorpayBtn = document.getElementById('razorpay-btn');
+      razorpayBtn.disabled = true;
+      razorpayBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Creating Order...';
+      
+      // Create Razorpay order
+      fetch('/api/create_razorpay_order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          token_id: tokenId
+        })
+      })
+      .then(response => response.json())
+      .then(data => {
+        if (data.success) {
+          console.log('Order created:', data.order_id);
+          openRazorpayCheckout(data);
+        } else {
+          alert('Failed to create order: ' + data.message);
+          razorpayBtn.disabled = false;
+          razorpayBtn.innerHTML = '<i class="fas fa-credit-card"></i> Pay with Razorpay';
+        }
+      })
+      .catch(error => {
+        console.error('Error creating order:', error);
+        alert('Error creating payment order. Please try again.');
+        razorpayBtn.disabled = false;
+        razorpayBtn.innerHTML = '<i class="fas fa-credit-card"></i> Pay with Razorpay';
+      });
+    }
+    
+    function openRazorpayCheckout(orderData) {
+      const options = {
+        key: razorpayKeyId,
+        amount: orderData.amount,
+        currency: orderData.currency,
+        name: 'Smart Parking System',
+        description: `Parking Fee - ${plateNumber}`,
+        order_id: orderData.order_id,
+        handler: function(response) {
+          console.log('Payment successful:', response);
+          verifyPaymentOnBackend(response);
+        },
+        prefill: {
+          name: plateNumber,
+          email: 'customer@example.com'
+        },
+        notes: {
+          token_id: tokenId,
+          plate_number: plateNumber
+        },
+        theme: {
+          color: '#2563eb'
+        },
+        modal: {
+          ondismiss: function() {
+            console.log('Payment cancelled');
+            const razorpayBtn = document.getElementById('razorpay-btn');
+            razorpayBtn.disabled = false;
+            razorpayBtn.innerHTML = '<i class="fas fa-credit-card"></i> Pay with Razorpay';
+          }
+        }
+      };
+      
+      const rzp = new Razorpay(options);
+      rzp.open();
+    }
+    
+    function verifyPaymentOnBackend(paymentResponse) {
       const statusElement = document.querySelector('.payment-status');
+      statusElement.className = 'payment-status payment-pending';
+      statusElement.innerHTML = '<span class="status-indicator"></span> Verifying payment...';
+      
+      fetch('/api/verify_razorpay_payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          razorpay_order_id: paymentResponse.razorpay_order_id,
+          razorpay_payment_id: paymentResponse.razorpay_payment_id,
+          razorpay_signature: paymentResponse.razorpay_signature,
+          token_id: tokenId
+        })
+      })
+      .then(response => response.json())
+      .then(data => {
+        if (data.success) {
+          statusElement.className = 'payment-status payment-success';
+          statusElement.innerHTML = '<span class="status-indicator"></span> ✅ Payment Successful! Redirecting to receipt...';
+          
+          // Stop polling
+          if (paymentCheckInterval) {
+            clearInterval(paymentCheckInterval);
+          }
+          
+          // Redirect to receipt
+          setTimeout(() => {
+            window.location.href = `/receipt/${tokenId}`;
+          }, 2000);
+        } else {
+          statusElement.className = 'payment-status payment-pending';
+          statusElement.innerHTML = '<span class="status-indicator"></span> ❌ Payment verification failed: ' + data.message;
+          
+          const razorpayBtn = document.getElementById('razorpay-btn');
+          razorpayBtn.disabled = false;
+          razorpayBtn.innerHTML = '<i class="fas fa-credit-card"></i> Pay with Razorpay';
+        }
+      })
+      .catch(error => {
+        console.error('Verification error:', error);
+        statusElement.className = 'payment-status payment-pending';
+        statusElement.innerHTML = '<span class="status-indicator"></span> ❌ Error verifying payment';
+        
+        const razorpayBtn = document.getElementById('razorpay-btn');
+        razorpayBtn.disabled = false;
+        razorpayBtn.innerHTML = '<i class="fas fa-credit-card"></i> Pay with Razorpay';
+      });
+    }
+    
+    // Start checking payment status every 3 seconds
+    function startPaymentStatusCheck() {
+      paymentCheckInterval = setInterval(checkPaymentStatus, 3000);
+    }
+    
+    function checkPaymentStatus() {
+      fetch(`/check_payment/${tokenId}`)
+        .then(response => response.json())
+        .then(data => {
+          console.log('Payment status check:', data);
+          
+          if (data.paid && !paymentVerified) {
+            paymentVerified = true;
+            clearInterval(paymentCheckInterval);
+            
+            const statusElement = document.querySelector('.payment-status');
+            statusElement.className = 'payment-status payment-success';
+            statusElement.innerHTML = '<span class="status-indicator"></span> ✅ Payment Verified! Redirecting to receipt...';
+            
+            // Redirect to receipt page after 2 seconds
+            setTimeout(() => {
+              window.location.href = `/receipt/${tokenId}`;
+            }, 2000);
+          }
+        })
+        .catch(error => {
+          console.error('Error checking payment status:', error);
+        });
+    }
+    
+    function simulatePayment() {
+      const statusElement = document.querySelector('.payment-status');
+      const simulateBtn = document.querySelector('button[onclick="simulatePayment()"]');
+      
+      // Disable button and show processing
+      simulateBtn.disabled = true;
+      simulateBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Processing...';
       statusElement.className = 'payment-status payment-pending';
       statusElement.innerHTML = '<span class="status-indicator"></span> Processing payment...';
       
-      setTimeout(() => {
-        statusElement.className = 'payment-status payment-success';
-        statusElement.innerHTML = '<span class="status-indicator"></span> Payment Successful! Redirecting to receipt...';
+      console.log('Simulating payment for token:', tokenId);
+      
+      // Call simulate payment endpoint
+      fetch(`/simulate_payment/${tokenId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      })
+      .then(response => {
+        console.log('Simulate payment response status:', response.status);
+        return response.json();
+      })
+      .then(data => {
+        console.log('Simulate payment response:', data);
         
-        // Redirect to receipt page after 2 seconds
-        setTimeout(() => {
-          // Get token_id from hidden input
-          const tokenId = document.getElementById('token_id').value;
+        if (data.success) {
+          statusElement.className = 'payment-status payment-success';
+          statusElement.innerHTML = '<span class="status-indicator"></span> ✅ Payment Successful! Redirecting to receipt...';
           
-          // Redirect to receipt page
-          window.location.href = `/payment_success?token_id=${tokenId}&plate_number={{ plate_number }}&bill_amount={{ bill_amount }}`;
-        }, 2000);
-      }, 1500);
+          // Stop the polling interval
+          if (paymentCheckInterval) {
+            clearInterval(paymentCheckInterval);
+          }
+          
+          // Redirect to receipt page after 2 seconds
+          setTimeout(() => {
+            window.location.href = `/receipt/${tokenId}`;
+          }, 2000);
+        } else {
+          statusElement.className = 'payment-status payment-pending';
+          statusElement.innerHTML = '<span class="status-indicator"></span> ❌ Payment failed: ' + (data.message || 'Unknown error');
+          simulateBtn.disabled = false;
+          simulateBtn.innerHTML = '<i class="fas fa-check-circle"></i> Simulate Payment Success';
+        }
+      })
+      .catch(error => {
+        console.error('Error simulating payment:', error);
+        statusElement.className = 'payment-status payment-pending';
+        statusElement.innerHTML = '<span class="status-indicator"></span> ❌ Error processing payment. Please try again.';
+        simulateBtn.disabled = false;
+        simulateBtn.innerHTML = '<i class="fas fa-check-circle"></i> Simulate Payment Success';
+      });
     }
+    
+    // Start checking payment status when page loads
+    window.addEventListener('load', function() {
+      startPaymentStatusCheck();
+      
+      // Show instructions
+      const instructions = document.createElement('div');
+      instructions.style.cssText = 'background: var(--primary-light); border: 1px solid var(--primary); border-radius: 8px; padding: 15px; margin: 20px 0; text-align: left;';
+      instructions.innerHTML = `
+        <h3 style="color: var(--primary); margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+          <i class="fas fa-info-circle"></i> Real Payment Flow
+        </h3>
+        <p style="margin: 8px 0;">
+          <strong>For Real Payments:</strong> Scan the QR code with your UPI app and complete the payment. 
+          The system will automatically detect your payment and redirect you to the receipt.
+        </p>
+        <p style="margin: 8px 0;">
+          <strong>For Testing:</strong> Click the "Simulate Payment Success" button below to test the flow without actual payment.
+        </p>
+      `;
+      
+      const paymentCard = document.querySelector('.payment-card');
+      const qrContainer = document.querySelector('.qr-container');
+      qrContainer.parentNode.insertBefore(instructions, qrContainer.nextSibling);
+    });
+    
+    // Stop checking when user leaves the page
+    window.addEventListener('beforeunload', function() {
+      if (paymentCheckInterval) {
+        clearInterval(paymentCheckInterval);
+      }
+    });
   </script>
 </body>
 </html>
